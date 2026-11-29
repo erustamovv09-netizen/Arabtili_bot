@@ -1,0 +1,12 @@
+.env
+.git
+.gitignore
+__pycache__
+*.pyc
+*.pyo
+*.db
+*.sqlite3
+venv
+.venv
+.DS_Store
+bot_profile.jpg
