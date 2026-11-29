@@ -1,6 +1,8 @@
 import asyncio
 import logging
+import os
 from typing import Any, Awaitable, Callable, Dict
+from aiohttp import web
 from aiogram import BaseMiddleware, Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
@@ -36,6 +38,26 @@ class UserRegisterMiddleware(BaseMiddleware):
         return await handler(event, data)
 
 
+async def start_health_server() -> web.AppRunner | None:
+    """Bulutli tekin Web Service'lar (Render, Koyeb) uchun HTTP health-check portini ochadi."""
+    port_str = os.getenv("PORT")
+    if not port_str:
+        return None
+    app = web.Application()
+
+    async def handle(_request: web.Request) -> web.Response:
+        return web.Response(text="OK - Arabcha Ustoz bot is running")
+
+    app.router.add_get("/", handle)
+    app.router.add_get("/health", handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", int(port_str))
+    await site.start()
+    logger.info("Health-check server port %s da ishga tushdi", port_str)
+    return runner
+
+
 async def main():
     bot = Bot(
         token=BOT_TOKEN,
@@ -58,11 +80,14 @@ async def main():
     # Ma'lumotlar bazasini ishga tushirish
     logger.info("Ma'lumotlar bazasi ishga tushirilmoqda...")
     await init_db()
+    health_runner = await start_health_server()
     logger.info("Bot ishga tushirilmoqda...")
 
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
+        if health_runner:
+            await health_runner.cleanup()
         await bot.session.close()
 
 if __name__ == "__main__":
