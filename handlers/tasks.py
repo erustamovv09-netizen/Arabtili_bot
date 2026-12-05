@@ -10,7 +10,7 @@ from keyboards.tasks_kb import (
     task_typing_kb,
     task_finish_kb,
 )
-from database.db import save_task_result
+from database.db import save_task_result, save_session, load_session, delete_session
 
 router = Router()
 
@@ -227,7 +227,7 @@ CHOICE_TASKS = {
     },
 }
 
-user_choice_tasks: dict[int, dict] = {}
+CHOICE_TASK_SESSION_KIND = "choice_task"
 
 
 @router.message(F.text == "✍️ Topshiriqlar")
@@ -284,7 +284,7 @@ async def start_task(call: CallbackQuery, state: FSMContext):
     items = group["items"].copy()
     random.shuffle(items)
     items = items[:10]
-    user_choice_tasks[call.from_user.id] = {
+    st = {
         "type": task_type,
         "title": group["title"],
         "items": items,
@@ -292,12 +292,14 @@ async def start_task(call: CallbackQuery, state: FSMContext):
         "score": 0,
         "answered": False,
     }
-    await _send_choice_task(call.message, call.from_user.id)
+    await save_session(call.from_user.id, CHOICE_TASK_SESSION_KIND, st)
+    await _send_choice_task(call.message, call.from_user.id, st=st)
     await call.answer()
 
 
-async def _send_choice_task(message, user_id: int):
-    st = user_choice_tasks.get(user_id)
+async def _send_choice_task(message, user_id: int, st: dict | None = None):
+    if st is None:
+        st = await load_session(user_id, CHOICE_TASK_SESSION_KIND)
     if not st:
         return
     idx = st["current"]
@@ -318,7 +320,7 @@ async def process_choice_task(call: CallbackQuery):
     _, task_type, idx_str, chosen_str = call.data.split(":")
     idx = int(idx_str)
     chosen = int(chosen_str)
-    st = user_choice_tasks.get(call.from_user.id)
+    st = await load_session(call.from_user.id, CHOICE_TASK_SESSION_KIND)
     if not st:
         await call.answer("Topshiriq sessiyasi tugagan. Yangidan boshlang!", show_alert=True)
         return
@@ -340,6 +342,7 @@ async def process_choice_task(call: CallbackQuery):
     if idx + 1 >= total:
         score = st["score"]
         await save_task_result(call.from_user.id, task_type, score, total)
+        await delete_session(call.from_user.id, CHOICE_TASK_SESSION_KIND)
         percent = round(score / total * 100)
         grade = "🌟 A'lo!" if percent >= 90 else "👍 Yaxshi!" if percent >= 70 else "💪 Mashqni davom ettiring!"
         await call.message.edit_text(
@@ -350,8 +353,8 @@ async def process_choice_task(call: CallbackQuery):
             f"{grade}",
             reply_markup=task_finish_kb(),
         )
-        user_choice_tasks.pop(call.from_user.id, None)
     else:
+        await save_session(call.from_user.id, CHOICE_TASK_SESSION_KIND, st)
         await call.message.edit_text(
             f"📌 Topshiriq {idx + 1}/{total}:\n{item['q']}\n\n{res}{explain}",
             reply_markup=task_next_kb(task_type, idx + 1),
@@ -363,13 +366,14 @@ async def process_choice_task(call: CallbackQuery):
 async def next_choice_task(call: CallbackQuery):
     _, task_type, next_str = call.data.split(":")
     next_idx = int(next_str)
-    st = user_choice_tasks.get(call.from_user.id)
+    st = await load_session(call.from_user.id, CHOICE_TASK_SESSION_KIND)
     if not st or st["type"] != task_type:
         await call.answer("Topshiriq holati topilmadi. Yangidan boshlang!", show_alert=True)
         return
     st["current"] = next_idx
     st["answered"] = False
-    await _send_choice_task(call.message, call.from_user.id)
+    await save_session(call.from_user.id, CHOICE_TASK_SESSION_KIND, st)
+    await _send_choice_task(call.message, call.from_user.id, st=st)
     await call.answer()
 
 

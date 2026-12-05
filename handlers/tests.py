@@ -2,7 +2,7 @@ import random
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from keyboards.test_kb import test_topics_kb, test_answers_kb, test_next_kb, test_finish_kb
-from database.db import save_test_result
+from database.db import save_test_result, save_session, load_session, delete_session
 
 router = Router()
 
@@ -219,7 +219,7 @@ TESTS = {
     },
 }
 
-user_test_state: dict[int, dict] = {}
+TEST_SESSION_KIND = "test"
 
 def _build_questions(topic: str) -> list[dict] | None:
     if topic == "mixed_test":
@@ -272,18 +272,20 @@ async def start_test(call: CallbackQuery):
     if not questions:
         await call.answer("Test topilmadi!", show_alert=True)
         return
-    user_test_state[call.from_user.id] = {
+    state = {
         "topic": topic,
         "questions": questions,
         "current": 0,
         "score": 0,
         "answered": False,
     }
-    await _send_question(call.message, call.from_user.id, edit=True)
+    await save_session(call.from_user.id, TEST_SESSION_KIND, state)
+    await _send_question(call.message, call.from_user.id, edit=True, state=state)
     await call.answer()
 
-async def _send_question(message, user_id: int, edit: bool = False):
-    state = user_test_state.get(user_id)
+async def _send_question(message, user_id: int, edit: bool = False, state: dict | None = None):
+    if state is None:
+        state = await load_session(user_id, TEST_SESSION_KIND)
     if not state:
         return
     q_idx = state["current"]
@@ -309,7 +311,7 @@ async def process_answer(call: CallbackQuery):
     topic, q_idx_str, chosen_str = parts[1], parts[2], parts[3]
     q_idx = int(q_idx_str)
     chosen = int(chosen_str)
-    state = user_test_state.get(call.from_user.id)
+    state = await load_session(call.from_user.id, TEST_SESSION_KIND)
     if not state:
         await call.answer("Test sessiyasi tugagan. Yangidan boshlang!", show_alert=True)
         return
@@ -332,6 +334,7 @@ async def process_answer(call: CallbackQuery):
     if current_q >= total_q:
         score = state["score"]
         await save_test_result(call.from_user.id, topic, score, total_q)
+        await delete_session(call.from_user.id, TEST_SESSION_KIND)
         percent = round(score / total_q * 100)
         grade = "🌟 A'lo!" if percent >= 90 else "👍 Yaxshi!" if percent >= 70 else "💪 Davom eting!"
         await call.message.edit_text(
@@ -342,8 +345,8 @@ async def process_answer(call: CallbackQuery):
             f"{grade}",
             reply_markup=test_finish_kb()
         )
-        user_test_state.pop(call.from_user.id, None)
     else:
+        await save_session(call.from_user.id, TEST_SESSION_KIND, state)
         await call.message.edit_text(
             f"📝 Savol {current_q}/{total_q}:\n{q['q']}\n\n"
             f"{result_text}{explain_text}",
@@ -356,11 +359,12 @@ async def test_next(call: CallbackQuery):
     parts = call.data.split(":")
     topic, next_idx_str = parts[1], parts[2]
     next_idx = int(next_idx_str)
-    state = user_test_state.get(call.from_user.id)
+    state = await load_session(call.from_user.id, TEST_SESSION_KIND)
     if not state or state["topic"] != topic:
         await call.answer("Test holati topilmadi. Yangidan boshlang!", show_alert=True)
         return
     state["current"] = next_idx
     state["answered"] = False
-    await _send_question(call.message, call.from_user.id, edit=True)
+    await save_session(call.from_user.id, TEST_SESSION_KIND, state)
+    await _send_question(call.message, call.from_user.id, edit=True, state=state)
     await call.answer()

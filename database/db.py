@@ -1,4 +1,5 @@
 import aiosqlite
+import json
 import os
 
 DB_PATH = os.getenv(
@@ -57,6 +58,15 @@ async def init_db():
                 score INTEGER DEFAULT 0,
                 total INTEGER DEFAULT 0,
                 completed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS user_sessions (
+                telegram_id INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                data TEXT NOT NULL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (telegram_id, kind)
             )
         """)
         await db.commit()
@@ -194,3 +204,38 @@ async def get_users_page(limit: int = 10, offset: int = 0) -> list[tuple]:
             LIMIT ? OFFSET ?
         """, (limit, offset)) as cursor:
             return await cursor.fetchall()
+
+
+async def save_session(telegram_id: int, kind: str, data: dict):
+    """Test yoki topshiriq sessiyasini bazada saqlaydi (bot restart bo'lganda ham o'chmaydi)."""
+    payload = json.dumps(data, ensure_ascii=False)
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            INSERT INTO user_sessions (telegram_id, kind, data, updated_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(telegram_id, kind) DO UPDATE SET
+                data = excluded.data,
+                updated_at = CURRENT_TIMESTAMP
+        """, (telegram_id, kind, payload))
+        await db.commit()
+
+
+async def load_session(telegram_id: int, kind: str) -> dict | None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT data FROM user_sessions WHERE telegram_id = ? AND kind = ?",
+            (telegram_id, kind),
+        ) as cursor:
+            row = await cursor.fetchone()
+            if not row:
+                return None
+            return json.loads(row[0])
+
+
+async def delete_session(telegram_id: int, kind: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "DELETE FROM user_sessions WHERE telegram_id = ? AND kind = ?",
+            (telegram_id, kind),
+        )
+        await db.commit()
